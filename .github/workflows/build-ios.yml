@@ -1,6 +1,14 @@
 name: Build VisionClaude iOS
 on:
   workflow_dispatch:
+    inputs:
+      sdk_version:
+        description: 'Meta SDK version (0.6.0 test or 0.5.0 fallback)'
+        type: choice
+        options:
+          - '0.6.0'
+          - '0.5.0'
+        default: '0.6.0'
 permissions:
   contents: read
 jobs:
@@ -19,10 +27,29 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Configure personal developer-mode build
+        env:
+          SDK_VERSION: ${{ inputs.sdk_version }}
         run: |
-          sed -i '' 's/from: "0.5.0"/exactVersion: "0.5.0"/' project.yml
-          /usr/libexec/PlistBuddy -c 'Set :MWDAT:MetaAppID 0' ClaudeVision/Info.plist
-          /usr/libexec/PlistBuddy -c 'Set :MWDAT:ClientToken ""' ClaudeVision/Info.plist
+          python3 - <<'PY'
+          import os, pathlib, plistlib
+          project = pathlib.Path('project.yml')
+          project.write_text(project.read_text().replace('from: "0.5.0"', 'exactVersion: "' + os.environ['SDK_VERSION'] + '"').replace('CURRENT_PROJECT_VERSION: "1"', 'CURRENT_PROJECT_VERSION: "2"'))
+          p = pathlib.Path('ClaudeVision/Info.plist')
+          data = plistlib.loads(p.read_bytes())
+          data['MWDAT']['MetaAppID'] = ''
+          data['MWDAT']['ClientToken'] = ''
+          data['MWDAT']['TeamID'] = ''
+          data['MWDAT']['AppLinkURLScheme'] = 'claudevision://'
+          p.write_bytes(plistlib.dumps(data, sort_keys=False))
+          for file in pathlib.Path('ClaudeVision').rglob('*.swift'):
+              old = file.read_text()
+              lines = old.splitlines(keepends=True)
+              new = ''.join(line.replace('error.localizedDescription', 'String(reflecting: error)') if 'Registration failed' in line else line for line in lines)
+              if new != old:
+                  file.write_text(new)
+                  print('Registration diagnostics updated:', file)
+          print('Building Meta SDK', os.environ['SDK_VERSION'])
+          PY
           xcodegen generate
       - name: Build for physical iPhone without signing
         run: |
@@ -41,7 +68,7 @@ jobs:
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: VisionClaude-unsigned
+          name: VisionClaude-v2-SDK-${{ inputs.sdk_version }}
           path: ${{ runner.temp }}/ipa/VisionClaude-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
