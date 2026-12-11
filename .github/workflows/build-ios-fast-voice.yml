@@ -1,0 +1,86 @@
+name: Build VisionClaude Fast Voice iOS
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ClaudeVision/ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Configure personal developer-mode build
+        env:
+          SDK_VERSION: '0.5.0'
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, plistlib
+          project = pathlib.Path('project.yml')
+          project.write_text(project.read_text().replace('from: "0.5.0"', 'exactVersion: "' + os.environ['SDK_VERSION'] + '"').replace('CURRENT_PROJECT_VERSION: "1"', 'CURRENT_PROJECT_VERSION: "3"'))
+          p = pathlib.Path('ClaudeVision/Info.plist')
+          data = plistlib.loads(p.read_bytes())
+          data['MWDAT']['MetaAppID'] = ''
+          data['MWDAT']['ClientToken'] = ''
+          data['MWDAT']['TeamID'] = ''
+          data['MWDAT']['AppLinkURLScheme'] = 'claudevision://'
+          p.write_bytes(plistlib.dumps(data, sort_keys=False))
+          for file in pathlib.Path('ClaudeVision').rglob('*.swift'):
+              old = file.read_text()
+              lines = old.splitlines(keepends=True)
+              new = ''.join(line.replace('error.localizedDescription', 'String(reflecting: error)') if 'Registration failed' in line else line for line in lines)
+              if new != old:
+                  file.write_text(new)
+                  print('Registration diagnostics updated:', file)
+          vm = pathlib.Path('ClaudeVision/ViewModels/SessionViewModel.swift')
+          old = vm.read_text()
+          start = old.index('            // Channel mode: send via WebSocket or HTTP upload')
+          end = old.index('            // Reply comes back via onReply callback', start)
+          old = old[:start] + '''            // Personal ChatGPT voice build: camera preview remains local.
+                      // The text-only backend cannot use camera frames, so skip uploads.
+                      bridge.sendMessage(text: fullText, image: nil, source: source)
+          ''' + old[end:]
+          vm.write_text(old)
+          cfg = pathlib.Path('ClaudeVision/Models/ClaudeConfig.swift')
+          old = cfg.read_text()
+          assert 'var speechPauseThreshold: TimeInterval = 1.5' in old
+          cfg.write_text(old.replace('var speechPauseThreshold: TimeInterval = 1.5', 'var speechPauseThreshold: TimeInterval = 0.8'))
+          print('Fast voice-only channel build; preserved working Meta SDK and registration config')
+          PY
+          xcodegen generate
+      - name: Build for physical iPhone without signing
+        run: |
+          set -o pipefail
+          xcodebuild -project ClaudeVision.xcodeproj -scheme ClaudeVision \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/visionclaude-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$RUNNER_TEMP/visionclaude-build.log"
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/visionclaude-build/Build/Products/Release-iphoneos/ClaudeVision.app" "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          /usr/bin/zip -qry VisionClaude-unsigned.ipa Payload
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: VisionClaude-fast-voice-iOS
+          path: ${{ runner.temp }}/ipa/VisionClaude-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VisionClaude-build-log
+          path: ${{ runner.temp }}/visionclaude-build.log
+          if-no-files-found: ignore
