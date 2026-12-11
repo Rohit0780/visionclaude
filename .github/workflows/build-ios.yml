@@ -1,0 +1,54 @@
+name: Build VisionClaude iOS
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ClaudeVision/ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Configure personal developer-mode build
+        run: |
+          sed -i '' 's/from: "0.5.0"/exactVersion: "0.5.0"/' project.yml
+          /usr/libexec/PlistBuddy -c 'Set :MWDAT:MetaAppID 0' ClaudeVision/Info.plist
+          /usr/libexec/PlistBuddy -c 'Set :MWDAT:ClientToken ""' ClaudeVision/Info.plist
+          xcodegen generate
+      - name: Build for physical iPhone without signing
+        run: |
+          set -o pipefail
+          xcodebuild -project ClaudeVision.xcodeproj -scheme ClaudeVision \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/visionclaude-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$RUNNER_TEMP/visionclaude-build.log"
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/visionclaude-build/Build/Products/Release-iphoneos/ClaudeVision.app" "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          /usr/bin/zip -qry VisionClaude-unsigned.ipa Payload
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: VisionClaude-unsigned
+          path: ${{ runner.temp }}/ipa/VisionClaude-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VisionClaude-build-log
+          path: ${{ runner.temp }}/visionclaude-build.log
+          if-no-files-found: ignore
